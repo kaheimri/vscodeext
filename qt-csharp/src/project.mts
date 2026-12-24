@@ -691,6 +691,18 @@ function findBundledWindowsQtDir(
     : undefined;
 }
 
+// Whether the root element is closed. The parser also accepts an empty or a
+// partly written file.
+function isCompleteProjectXml(projectXml: string) {
+  const content = projectXml.replace(/<!--[\s\S]*?-->/g, '').trim();
+  return /(<\/Project\s*>|<Project\b[^<]*\/>)$/.test(content);
+}
+
+/**
+ * Returns undefined for a project that does not use Qt Bridge, and throws if
+ * that cannot be told: the file cannot be read or is incomplete, or it needs
+ * an evaluation that fails.
+ */
 export async function inspectQtBridgeProject(
   projectFile: vscode.Uri,
   qtDirFallbacks: QtBridgeQtDirFallbacks = {},
@@ -707,15 +719,16 @@ export async function inspectQtBridgeProject(
     const literalPackageId = packageReferences
       .map(({ include }) => include)
       .find(isKnownQtBridgePackageId);
-    const evaluation =
+    const needsEvaluation =
       literalPackageId === undefined &&
       mayHaveIndirectPackageReference(
         projectFile.fsPath,
         packageReferences,
         importedFiles
-      )
-        ? await evaluate(projectFile.fsPath)
-        : undefined;
+      );
+    const evaluation = needsEvaluation
+      ? await evaluate(projectFile.fsPath)
+      : undefined;
     const evaluatedPackage = evaluation?.packageReferences.find(({ id }) =>
       isKnownQtBridgePackageId(id)
     );
@@ -729,6 +742,12 @@ export async function inspectQtBridgeProject(
       importedFiles.some(isKnownImportedFile) ||
       hasKnownQtBridgeProperty(properties);
     if (!isQtBridgeProject) {
+      if (
+        (needsEvaluation && !evaluation) ||
+        !isCompleteProjectXml(projectXml)
+      ) {
+        throw new Error('The project is incomplete or its evaluation failed');
+      }
       logger.info(
         `Project is not detected as Qt Bridge: ${projectFile.fsPath}`
       );
@@ -777,7 +796,7 @@ export async function inspectQtBridgeProject(
     logger.warn(
       `Failed to inspect project file for Qt Bridge detection ${projectFile.fsPath}: ${String(error)}`
     );
-    return undefined;
+    throw error;
   }
 }
 
