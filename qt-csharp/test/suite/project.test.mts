@@ -646,6 +646,53 @@ describe('Qt Bridge project discovery', () => {
     }
   });
 
+  it('keeps a project that cannot be read at the moment', async () => {
+    const folder: vscode.WorkspaceFolder = {
+      uri: vscode.Uri.file(testDirectory),
+      name: 'workspace',
+      index: 0
+    };
+    const projectFile = path.join(testDirectory, 'Application.csproj');
+    const write = (content: string) =>
+      fs.promises.writeFile(projectFile, content, 'utf8');
+    const manager = new QtBridgeProjectManager();
+
+    try {
+      await write(
+        '<Project><ItemGroup><PackageReference ' +
+          'Include="QtGroup.Qt.Bridge.CSharp.win-x64" Version="0.5.0" />' +
+          '</ItemGroup></Project>'
+      );
+      await manager.refreshFolder(folder, false);
+      expect(manager.getProjects()).to.have.length(1);
+
+      await write('<Project><ItemGroup><PackageReference Include="Qt');
+      await manager.refreshFolder(folder, false);
+      expect(manager.getProjects()).to.have.length(1);
+
+      await write('');
+      await manager.refreshFolder(folder, false);
+      expect(manager.getProjects()).to.have.length(1);
+
+      await write('\uFEFF<Project />');
+      await manager.refreshFolder(folder, false);
+      expect(manager.getProjects()).to.be.empty;
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('cannot tell without the evaluation that the project needs', async () => {
+    const failure = await inspect(
+      '<Project><Import Project="common.props" /></Project>'
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).to.be.instanceOf(Error);
+  });
+
   it('serializes concurrent refreshes for the same folder', async () => {
     const folder: vscode.WorkspaceFolder = {
       uri: vscode.Uri.file(testDirectory),

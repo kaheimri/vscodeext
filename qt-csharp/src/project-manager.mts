@@ -298,10 +298,10 @@ export class QtBridgeProjectManager implements vscode.Disposable {
     notify: boolean
   ): Promise<void> {
     const previousProjects = this.getProjectsForFolder(folder);
-    const previousMetadataFiles = new Map(
+    const previousByFile = new Map(
       previousProjects.map((project) => [
         canonicalPath(project.projectFile.fsPath),
-        project.metadata?.metadataFile
+        project
       ])
     );
     const projectFiles = await vscode.workspace.findFiles(
@@ -309,10 +309,13 @@ export class QtBridgeProjectManager implements vscode.Disposable {
       PROJECT_EXCLUDE_PATTERN
     );
     const qtDirFallbacks = this.getQtDirFallbacks(folder);
-    const inspectedProjects = await mapWithLimit(
+    const inspections = await mapWithLimit(
       projectFiles,
       MAX_PARALLEL_INSPECTIONS,
-      async (projectFile) => inspectQtBridgeProject(projectFile, qtDirFallbacks)
+      async (projectFile) =>
+        inspectQtBridgeProject(projectFile, qtDirFallbacks).catch(
+          () => 'unreadable' as const
+        )
     );
 
     for (const project of previousProjects) {
@@ -323,22 +326,34 @@ export class QtBridgeProjectManager implements vscode.Disposable {
 
     for (let index = 0; index < projectFiles.length; ++index) {
       const projectFile = projectFiles[index];
-      const info = inspectedProjects[index];
+      const info = inspections[index];
       if (!projectFile || !info) {
         continue;
       }
-      const project = new QtBridgeProjectSnapshot(folder, info);
       const key = canonicalPath(projectFile.fsPath);
+      const previous = previousByFile.get(key);
+      // A project that cannot be read at the moment keeps its last state, so
+      // that the QML tools do not lose it while a file is being edited.
+      const project =
+        info === 'unreadable'
+          ? previous
+          : new QtBridgeProjectSnapshot(folder, info);
+      if (!project) {
+        continue;
+      }
       this.projects.set(key, project);
       await this.refreshMetadata(
         project,
         'project',
         false,
-        previousMetadataFiles.get(key)
+        previous?.metadata?.metadataFile
       );
     }
 
-    this.warnAboutMissingBuildQt(folder, inspectedProjects);
+    this.warnAboutMissingBuildQt(
+      folder,
+      inspections.map((info) => (info === 'unreadable' ? undefined : info))
+    );
 
     const currentProjects = this.getProjectsForFolder(folder);
     logger.info(
