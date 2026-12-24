@@ -18,6 +18,7 @@ import {
   type QtBridgeQmlMetadata
 } from 'qt-lib';
 import { findQtQmlDir, resolveQtPrefix } from './qt-dir.mjs';
+import { canonicalPath } from './utils.mjs';
 
 const logger = createLogger('qtbridge-project');
 
@@ -451,6 +452,62 @@ function readRestoredPackagesRoot(projectFile: string): string | undefined {
     );
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Keeps the results of the project evaluations, so that a refresh starts
+ * MSBuild only for the projects that a file change can have affected. A failed
+ * evaluation is not kept.
+ */
+export class ProjectEvaluationCache {
+  private readonly results = new Map<
+    string,
+    Promise<EvaluatedProject | undefined>
+  >();
+
+  constructor(private readonly evaluator: ProjectEvaluator) {}
+
+  readonly evaluate: ProjectEvaluator = async (projectFile) => {
+    const key = canonicalPath(projectFile);
+    const result = this.results.get(key) ?? this.evaluator(projectFile);
+    this.results.set(key, result);
+    const evaluation = await result;
+    // The file may have changed meanwhile and another evaluation started.
+    if (!evaluation && this.results.get(key) === result) {
+      this.results.delete(key);
+    }
+    return evaluation;
+  };
+
+  /**
+   * Forgets the results that a change of `file` can affect: a project file,
+   * the assets file of a restore, or a file that MSBuild imports implicitly.
+   */
+  forget(file: string) {
+    const name = path.basename(file).toLowerCase();
+    if (name.endsWith('.csproj')) {
+      this.results.delete(canonicalPath(file));
+    } else if (name === 'project.assets.json') {
+      // It is in the obj directory of its project.
+      const projectDirectory = canonicalPath(path.join(file, '..', '..'));
+      this.forgetWhere((key) => path.dirname(key) === projectDirectory);
+    } else {
+      this.forgetBelow(path.dirname(file));
+    }
+  }
+
+  forgetBelow(directory: string) {
+    const prefix = canonicalPath(directory) + path.sep;
+    this.forgetWhere((key) => key.startsWith(prefix));
+  }
+
+  private forgetWhere(matches: (projectFile: string) => boolean) {
+    for (const key of [...this.results.keys()]) {
+      if (matches(key)) {
+        this.results.delete(key);
+      }
+    }
   }
 }
 

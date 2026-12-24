@@ -14,6 +14,7 @@ import {
   evaluateProject,
   inspectQtBridgeProject,
   parseProjectEvaluation,
+  ProjectEvaluationCache,
   resolveQtBridgeQtDir,
   QtBridgeProjectSnapshot,
   type EvaluatedProject,
@@ -691,6 +692,109 @@ describe('Qt Bridge project discovery', () => {
     );
 
     expect(failure).to.be.instanceOf(Error);
+  });
+
+  it('evaluates again only after a change that affects the project', async () => {
+    const evaluated: string[] = [];
+    let result: EvaluatedProject | undefined = {
+      packageReferences: [],
+      nugetPackageRoot: undefined
+    };
+    const cache = new ProjectEvaluationCache((projectFile) => {
+      evaluated.push(path.basename(projectFile));
+      return Promise.resolve(result);
+    });
+    const first = path.join(testDirectory, 'first', 'First.csproj');
+    const second = path.join(testDirectory, 'second', 'Second.csproj');
+    const evaluateBoth = async () => {
+      evaluated.length = 0;
+      await cache.evaluate(first);
+      await cache.evaluate(second);
+      return evaluated;
+    };
+
+    expect(await evaluateBoth()).to.have.length(2);
+    expect(await evaluateBoth()).to.be.empty;
+
+    cache.forget(first);
+    expect(await evaluateBoth()).to.deep.equal(['First.csproj']);
+
+    cache.forget(
+      path.join(testDirectory, 'second', 'obj', 'project.assets.json')
+    );
+    expect(await evaluateBoth()).to.deep.equal(['Second.csproj']);
+
+    cache.forget(path.join(testDirectory, 'first', 'Directory.Build.props'));
+    expect(await evaluateBoth()).to.deep.equal(['First.csproj']);
+
+    cache.forget(path.join(testDirectory, 'Directory.Packages.props'));
+    expect(await evaluateBoth()).to.have.length(2);
+
+    result = undefined;
+    cache.forget(first);
+    await cache.evaluate(first);
+    expect(await evaluateBoth()).to.deep.equal(['First.csproj']);
+  });
+
+  it('keeps evaluation and ready metadata across a refresh', async () => {
+    const folder: vscode.WorkspaceFolder = {
+      uri: vscode.Uri.file(testDirectory),
+      name: 'workspace',
+      index: 0
+    };
+    const projectFile = path.join(testDirectory, 'Application.csproj');
+    const outputDirectory = path.join(testDirectory, 'obj', 'Debug');
+    const readyFile = path.join(outputDirectory, 'ready');
+    await fs.promises.mkdir(outputDirectory, { recursive: true });
+    await Promise.all([
+      fs.promises.writeFile(projectFile, '<Project />', 'utf8'),
+      fs.promises.writeFile(
+        path.join(testDirectory, 'Directory.Build.props'),
+        '<Project />',
+        'utf8'
+      ),
+      fs.promises.writeFile(readyFile, '', 'utf8'),
+      fs.promises.writeFile(
+        path.join(outputDirectory, 'qtbridge-qml.ide.json'),
+        JSON.stringify({
+          version: 1,
+          projectFile,
+          configuration: 'Debug',
+          qml: {
+            sourceDir: testDirectory,
+            projectSourceDir: testDirectory,
+            buildDirs: [outputDirectory],
+            importPaths: []
+          },
+          qmlLanguageServer: { disableCMakeCalls: true, readyFile }
+        }),
+        'utf8'
+      )
+    ]);
+    let evaluations = 0;
+    const manager = new QtBridgeProjectManager(() => {
+      ++evaluations;
+      return Promise.resolve({
+        packageReferences: [
+          { id: 'QtGroup.Qt.Bridge.CSharp.win-x64', version: '0.5.0' }
+        ],
+        nugetPackageRoot: undefined
+      });
+    });
+
+    try {
+      await manager.refreshFolder(folder, false);
+      expect(manager.getProjects()[0]?.isMetadataReady).to.be.true;
+
+      // A build removes the marker until its output is complete.
+      await fs.promises.rm(readyFile);
+      await manager.refreshFolder(folder, false);
+
+      expect(manager.getProjects()[0]?.isMetadataReady).to.be.true;
+      expect(evaluations).to.equal(1);
+    } finally {
+      manager.dispose();
+    }
   });
 
   it('serializes concurrent refreshes for the same folder', async () => {

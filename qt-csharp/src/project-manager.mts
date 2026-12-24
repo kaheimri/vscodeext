@@ -21,8 +21,11 @@ import {
 } from '@/metadata.mjs';
 import {
   buildFindsQt,
+  evaluateProject,
   IMPLICITLY_IMPORTED_FILES,
   inspectQtBridgeProject,
+  ProjectEvaluationCache,
+  type ProjectEvaluator,
   QtBridgeProjectSnapshot,
   type QtBridgeProjectInfo,
   type QtBridgeQtDirFallbacks
@@ -80,11 +83,13 @@ export class QtBridgeProjectManager implements vscode.Disposable {
   private readonly metadataChanged =
     new vscode.EventEmitter<QtBridgeMetadataChangeEvent>();
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly evaluations: ProjectEvaluationCache;
 
   readonly onDidChangeProjects = this.projectsChanged.event;
   readonly onDidChangeMetadata = this.metadataChanged.event;
 
-  constructor() {
+  constructor(evaluate: ProjectEvaluator = evaluateProject) {
+    this.evaluations = new ProjectEvaluationCache(evaluate);
     this.disposables.push(
       vscode.workspace.onDidChangeWorkspaceFolders((event) => {
         for (const folder of event.removed) {
@@ -311,9 +316,11 @@ export class QtBridgeProjectManager implements vscode.Disposable {
       projectFiles,
       MAX_PARALLEL_INSPECTIONS,
       async (projectFile) =>
-        inspectQtBridgeProject(projectFile, qtDirFallbacks).catch(
-          () => 'unreadable' as const
-        )
+        inspectQtBridgeProject(
+          projectFile,
+          qtDirFallbacks,
+          this.evaluations.evaluate
+        ).catch(() => 'unreadable' as const)
     );
 
     for (const project of previousProjects) {
@@ -339,13 +346,16 @@ export class QtBridgeProjectManager implements vscode.Disposable {
       if (!project) {
         continue;
       }
+      if (previous && project !== previous) {
+        // A build in progress must not make a ready project unready.
+        project.updateMetadata(
+          previous.metadata,
+          previous.isMetadataReady,
+          previous.metadataCandidates
+        );
+      }
       this.projects.set(key, project);
-      await this.refreshMetadata(
-        project,
-        'project',
-        false,
-        previous?.metadata?.metadataFile
-      );
+      await this.refreshMetadata(project, 'project', false);
     }
 
     this.warnAboutMissingBuildQt(
@@ -450,8 +460,7 @@ export class QtBridgeProjectManager implements vscode.Disposable {
   private async refreshMetadata(
     project: QtBridgeProjectSnapshot,
     reason: QtBridgeMetadataChangeEvent['reason'],
-    notify = true,
-    previousMetadataFile = project.metadata?.metadataFile
+    notify = true
   ) {
     const key = canonicalPath(project.projectFile.fsPath);
     if (this.projects.get(key) !== project) {
@@ -461,6 +470,7 @@ export class QtBridgeProjectManager implements vscode.Disposable {
     this.metadataRefreshVersions.set(key, refreshVersion);
     const previous = project.metadata;
     const previousWasReady = project.isMetadataReady;
+    const previousMetadataFile = previous?.metadataFile;
     const explicitSelection = getPersistedQtBridgeMetadataSelection(
       this.workspaceState,
       project.projectFile.fsPath
@@ -590,6 +600,7 @@ export class QtBridgeProjectManager implements vscode.Disposable {
         path.basename(uri.fsPath) === PROJECT_ASSETS_FILE_NAME ||
         !isGeneratedProject(uri)
       ) {
+        this.evaluations.forget(uri.fsPath);
         this.scheduleRefresh(folder);
       }
     };
@@ -632,6 +643,7 @@ export class QtBridgeProjectManager implements vscode.Disposable {
   private removeFolder(folder: vscode.WorkspaceFolder) {
     const folderKey = folder.uri.toString();
     const previousProjects = this.getProjectsForFolder(folder);
+    this.evaluations.forgetBelow(folder.uri.fsPath);
     for (const project of previousProjects) {
       const key = canonicalPath(project.projectFile.fsPath);
       this.projects.delete(key);
