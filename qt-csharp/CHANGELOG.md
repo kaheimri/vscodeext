@@ -1,5 +1,18 @@
 # Change Log
 
+## 1.17.3
+
+🐞 **Fixed**
+
+- Detect Qt Bridge packages that a project references through `Directory.Build.props` or another import, through `GlobalPackageReference`, or with an ID built from a property
+- Accept the Qt of Linux distribution packages, also when you select the directory that contains `Qt6Config.cmake`
+- Do not ask to select a Qt installation for win-arm64 packages from Qt Bridge 0.5, which bundle Qt
+- Tell that open terminals keep the previous `QtDir` when the Qt installation changes
+- Enable the QML Preview and QML Profiler after a build on Linux
+- Keep a Qt Bridge project while its project file is being written or its evaluation fails
+- Evaluate projects again only after a change that affects them, and keep a built project ready for the QML tools
+- Update the `Qt Bridge for C# application` template to Qt Bridge 0.5
+
 ## 1.17.2 (Nov 25, 2026)
 
 The same as `1.17.1`
